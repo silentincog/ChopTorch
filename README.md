@@ -155,9 +155,9 @@ The app shows a live force meter on Home. The gesture log is hidden by default: 
 
 Screen on: almost no cost, because the CPU is already awake.
 
-Screen off, **Let the phone sleep** (default on, since 4.3): the app reads the wake-up accelerometer in batches. The phone's sensor hub keeps sampling at 100 Hz into its hardware buffer while the CPU sleeps, and wakes the CPU at most every 0.3 s to hand the readings over ([Android sensor batching](https://source.android.com/docs/core/interaction/sensors/batching)). So with the screen off the torch can switch up to 0.3 s after your gesture. A 3 s wake lock is taken only when a gesture switches the torch, so the switch finishes before the phone sleeps again.
+Screen off, **Let the phone sleep** (default on, since 5.0): the app reads the wake-up accelerometer in batches. The phone's sensor hub keeps sampling at 100 Hz into its hardware buffer while the CPU sleeps, and wakes the CPU at most every 0.3 s to hand the readings over ([Android sensor batching](https://source.android.com/docs/core/interaction/sensors/batching)). So with the screen off the torch can switch up to 0.3 s after your gesture. A 3 s wake lock is taken only when a gesture switches the torch, so the switch finishes before the phone sleeps again.
 
-The app needs a wake-up accelerometer with a hardware buffer for this. If the phone has none, or you turn the setting off, it keeps one CPU core awake the whole time the screen is off (the behaviour before 4.3). The gesture log says which mode is used: `screen off: sleep mode, <sensor>, buffer N readings` or `screen off: keeping the phone awake (...)`.
+The app needs a wake-up accelerometer with a hardware buffer for this. If the phone has none, or you turn the setting off, it keeps one CPU core awake the whole time the screen is off (the behaviour before 5.0). The gesture log says which mode is used: `screen off: sleep mode, <sensor>, buffer N readings` or `screen off: keeping the phone awake (...)`.
 
 The service's timer runs 10 times a second only while the app is open (for Live force), otherwise once a second for learning.
 

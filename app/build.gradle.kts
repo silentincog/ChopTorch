@@ -20,8 +20,8 @@ android {
         applicationId = "dev.incog.choptorch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "4.3"
+        versionCode = 15
+        versionName = "5.0"
     }
 
     signingConfigs {
