@@ -42,6 +42,13 @@ class ChopService : Service(), SensorEventListener {
         const val ACTION_WRONG = "dev.incog.choptorch.WRONG"
         private const val SELF_CHANGE_MS = 1500L
         private const val SAMPLE_US = 10_000 // 100 Hz
+        /** Peak readout for the Live force card, only while the app is open. */
+        private const val TICK_UI_MS = 100L
+        /** Otherwise just the learner's clock (confirmations need 8 s, so 1 s is plenty). */
+        private const val TICK_IDLE_MS = 1000L
+        /** Without the main wake lock, stay awake this long to finish switching the torch. */
+        private const val TOGGLE_AWAKE_MS = 3000L
+        private const val LEARN_AWAKE_MS = 10_000L
 
         @Volatile var running = false
             private set
@@ -55,6 +62,10 @@ class ChopService : Service(), SensorEventListener {
         @Volatile var listening = false
             private set
         @Volatile var listeningListener: ((Boolean) -> Unit)? = null
+
+        /** Set by the running service; the app calls [uiAttached] when its screen opens. */
+        @Volatile private var uiAttachedHook: (() -> Unit)? = null
+        fun uiAttached() { uiAttachedHook?.invoke() }
 
         /** Set while calibrating so practice gestures don't switch the torch. */
         @Volatile var suppressed = false
@@ -74,6 +85,8 @@ class ChopService : Service(), SensorEventListener {
     /** Swapped on the main thread, read on the sensor thread. */
     @Volatile private var engine: GestureEngine = ChopDetector(DetectorParams(), {})
     private lateinit var wakeLock: PowerManager.WakeLock
+    /** Short, timed wake lock: in sleep mode the CPU may suspend before the torch is switched. */
+    private lateinit var briefLock: PowerManager.WakeLock
     private lateinit var sensorThread: HandlerThread
     private lateinit var sensorHandler: Handler
     private val main = Handler(Looper.getMainLooper())
@@ -90,14 +103,21 @@ class ChopService : Service(), SensorEventListener {
     private var ignoreTorchUntil = 0L
 
     private var accel: Sensor? = null
+    /** Wake-up accelerometer with a hardware buffer, for sleep mode; null if this phone has none. */
+    private var sleepSensor: Sensor? = null
+    private var sensorMode = ListenPolicy.SensorMode.OFF
     private var proximity: Sensor? = null
     private var accelRegistered = false
     private var proximityRegistered = false
     @Volatile private var inPocket = false
     private var screenOn = true
     private lateinit var keyguard: android.app.KeyguardManager
-    /** Sensor timestamps minus elapsedRealtimeNanos, so torch events can be put on the sensor clock. */
-    @Volatile private var sensorClockOffsetNs = 0L
+    /**
+     * Sensor timestamps minus elapsedRealtimeNanos, so torch events can be put on the sensor clock.
+     * Readings arrive late (up to 0.3 s when batched, never early), so the largest difference seen
+     * is the closest to the true offset. Reset whenever the sensor is registered again.
+     */
+    @Volatile private var sensorClockOffsetNs = Long.MIN_VALUE
 
     private val recheckLock = Runnable { applyScreenState() }
 
@@ -105,7 +125,7 @@ class ChopService : Service(), SensorEventListener {
         when (key) {
             in Prefs.DETECTOR_KEYS, Prefs.ENGINE, Prefs.MODEL_REV -> rebuildEngine()
             Prefs.LEARN -> learner.enabled = Prefs.learn(this)
-            Prefs.SCREEN_OFF, Prefs.POCKET_GUARD, Prefs.ONLY_LOCKED -> applyScreenState()
+            Prefs.SCREEN_OFF, Prefs.POCKET_GUARD, Prefs.ONLY_LOCKED, Prefs.SLEEP_MODE -> applyScreenState()
             Prefs.COOLDOWN -> engine.cooldownMs = Prefs.cooldownMs(this)
         }
     }
@@ -128,13 +148,21 @@ class ChopService : Service(), SensorEventListener {
         }
     }
 
+    /**
+     * Feeds the Live force card 10 times a second while the app is open; otherwise runs once a
+     * second only for the learner. Handler time stops while the phone sleeps, so it never wakes it.
+     */
     private val peakTicker = object : Runnable {
         override fun run() {
-            peakListener?.invoke(engine.takePeak())
+            val ui = peakListener
+            if (ui != null) ui(engine.takePeak())
             learner.tick(SystemClock.elapsedRealtime())
-            main.postDelayed(this, 100)
+            main.postDelayed(this, if (ui != null) TICK_UI_MS else TICK_IDLE_MS)
         }
     }
+
+    /** The app's screen opened: speed the ticker up now instead of within a second. */
+    private val uiAttached = Runnable { main.removeCallbacks(peakTicker); main.post(peakTicker) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -155,10 +183,15 @@ class ChopService : Service(), SensorEventListener {
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChopTorch:sensor")
             .apply { setReferenceCounted(false) }
+        briefLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChopTorch:toggle")
+            .apply { setReferenceCounted(false) }
         sensorThread = HandlerThread("chop-sensor").also { it.start() }
         sensorHandler = Handler(sensorThread.looper)
 
         accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        sleepSensor = SleepSensor.find(sm)
+        uiAttachedHook = { main.post(uiAttached) }
         proximity = sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)
 
         startForegroundCompat()
@@ -201,8 +234,11 @@ class ChopService : Service(), SensorEventListener {
         runCatching { unregisterReceiver(screenReceiver) }
         sm.unregisterListener(this)
         accelRegistered = false
+        sensorMode = ListenPolicy.SensorMode.OFF
         proximityRegistered = false
         if (wakeLock.isHeld) wakeLock.release()
+        if (briefLock.isHeld) briefLock.release()
+        uiAttachedHook = null
         torch.stop()
         sensorThread.quitSafely()
         learnExec.shutdown()
@@ -211,20 +247,45 @@ class ChopService : Service(), SensorEventListener {
     }
 
     /**
-     * Decides whether to listen (see [ListenPolicy]). With "Only when locked", the sensor is off
-     * while you use the phone, so it can't trigger and costs no battery then. With the screen off
-     * it holds a partial wake lock, because the accelerometer stops reporting when the CPU sleeps.
+     * Decides whether and how to listen (see [ListenPolicy]). With "Only when locked", the sensor
+     * is off while you use the phone, so it can't trigger and costs no battery then.
+     *
+     * Screen off: the normal accelerometer stops reporting when the CPU sleeps. In sleep mode the
+     * wake-up accelerometer is read in batches instead ([SleepSensor]): the sensor hub keeps
+     * sampling and wakes the CPU about 3 times a second. Without it (setting off, or no hardware
+     * buffer), a partial wake lock keeps the CPU awake the whole time the screen is off.
      */
     private fun applyScreenState() {
         val locked = screenOn && keyguard.isKeyguardLocked
         val listen = accel != null && ListenPolicy.shouldListen(screenOn, locked, Prefs.onlyLocked(this), Prefs.screenOff(this))
-        if (listen && !accelRegistered) {
-            accelRegistered = sm.registerListener(this, accel, SAMPLE_US, sensorHandler)
-            sensorHandler.post { engine.restart() }
-        } else if (!listen && accelRegistered) {
-            sm.unregisterListener(this, accel)
-            accelRegistered = false
+        var want = ListenPolicy.sensorMode(listen, screenOn, Prefs.sleepMode(this), sleepSensor != null)
+        if (want != sensorMode) {
+            when (sensorMode) {
+                ListenPolicy.SensorMode.BATCHED -> sm.unregisterListener(this, sleepSensor)
+                ListenPolicy.SensorMode.LIVE, ListenPolicy.SensorMode.AWAKE -> sm.unregisterListener(this, accel)
+                ListenPolicy.SensorMode.OFF -> Unit
+            }
+            var ok = register(want)
+            if (!ok && want == ListenPolicy.SensorMode.BATCHED) {
+                post("sleep mode: could not register the wake-up sensor, keeping the phone awake instead")
+                want = ListenPolicy.SensorMode.AWAKE
+                ok = register(want)
+            }
+            sensorMode = if (ok) want else ListenPolicy.SensorMode.OFF
+            if (sensorMode != ListenPolicy.SensorMode.OFF) {
+                sensorClockOffsetNs = Long.MIN_VALUE
+                sensorHandler.post { engine.restart() }
+            }
+            when (sensorMode) {
+                ListenPolicy.SensorMode.BATCHED -> post("screen off: sleep mode, " + SleepSensor.describe(sleepSensor!!))
+                ListenPolicy.SensorMode.AWAKE -> post(
+                    if (sleepSensor == null) "screen off: keeping the phone awake (no wake-up sensor with a buffer on this phone)"
+                    else "screen off: keeping the phone awake (Let the phone sleep is off)",
+                )
+                else -> Unit
+            }
         }
+        accelRegistered = sensorMode != ListenPolicy.SensorMode.OFF
         setListening(accelRegistered)
 
         val guard = !screenOn && listen && Prefs.pocketGuard(this) && proximity != null
@@ -236,11 +297,23 @@ class ChopService : Service(), SensorEventListener {
             inPocket = false
         }
 
-        if (!screenOn && listen) {
+        if (sensorMode == ListenPolicy.SensorMode.AWAKE) {
             if (!wakeLock.isHeld) wakeLock.acquire()
         } else if (wakeLock.isHeld) {
             wakeLock.release()
         }
+    }
+
+    private fun register(m: ListenPolicy.SensorMode): Boolean = when (m) {
+        ListenPolicy.SensorMode.OFF -> true
+        ListenPolicy.SensorMode.LIVE, ListenPolicy.SensorMode.AWAKE -> sm.registerListener(this, accel, SAMPLE_US, sensorHandler)
+        ListenPolicy.SensorMode.BATCHED ->
+            sm.registerListener(this, sleepSensor, SAMPLE_US, SleepSensor.MAX_LATENCY_US, sensorHandler)
+    }
+
+    /** Keeps the CPU awake for [ms] (timed, so it can never stay held). Needed only in sleep mode. */
+    private fun stayAwake(ms: Long) {
+        if (sensorMode == ListenPolicy.SensorMode.BATCHED) briefLock.acquire(ms)
     }
 
     private fun setListening(on: Boolean) {
@@ -252,12 +325,14 @@ class ChopService : Service(), SensorEventListener {
     }
 
     /** Now, on the sensor clock. */
-    private fun sensorNow(): Long = SystemClock.elapsedRealtimeNanos() + sensorClockOffsetNs
+    private fun sensorNow(): Long =
+        SystemClock.elapsedRealtimeNanos() + sensorClockOffsetNs.let { if (it == Long.MIN_VALUE) 0L else it }
 
     override fun onSensorChanged(e: SensorEvent) {
         when (e.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
-                sensorClockOffsetNs = e.timestamp - SystemClock.elapsedRealtimeNanos()
+                val off = e.timestamp - SystemClock.elapsedRealtimeNanos()
+                if (off > sensorClockOffsetNs) sensorClockOffsetNs = off
                 engine.onSample(e.values[0], e.values[1], e.values[2], e.timestamp)
             }
             Sensor.TYPE_PROXIMITY -> inPocket = e.values[0] < (e.sensor.maximumRange.coerceAtMost(5f))
@@ -309,7 +384,7 @@ class ChopService : Service(), SensorEventListener {
             override fun trigger() = onDoubleChop()
             override fun thresholdChanged(threshold: Float, forces: List<Float>, falseForces: List<Float>) =
                 Prefs.saveAuto(this@ChopService, threshold, forces, falseForces)
-            override fun gestureCollected(s: Snippet) = learnExec.execute { collectGesture(s) }
+            override fun gestureCollected(s: Snippet) { stayAwake(LEARN_AWAKE_MS); learnExec.execute { collectGesture(s) } }
             override fun everydayCollected(s: Snippet) = learnExec.execute {
                 SnippetStore.addEveryday(ModelStore.dir(this@ChopService), s)
                 val pr = Prefs.get(this@ChopService)
@@ -358,6 +433,8 @@ class ChopService : Service(), SensorEventListener {
     }
 
     private fun onDoubleChop() {
+        // Sensor thread: the sensor's own wake lock ends when this batch is handled.
+        stayAwake(TOGGLE_AWAKE_MS)
         if (suppressed) {
             post("ignored: calibrating")
             return
@@ -427,6 +504,7 @@ class ChopService : Service(), SensorEventListener {
 
     /** learnExec: apply one lesson to the stored model; the MODEL_REV bump then reloads it here and in the UI. */
     private fun applyLesson(l: OnlineLearner.Lesson) {
+        stayAwake(LEARN_AWAKE_MS)
         learnExec.execute {
             val id = ModelStore.update(this) { m, log ->
                 if (!l.positive) {

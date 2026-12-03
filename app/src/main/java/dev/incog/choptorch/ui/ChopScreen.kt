@@ -177,6 +177,10 @@ interface ChopUi {
     /** Times in the last day you used the torch by hand after it missed you. */
     val strugglesToday: Int
     val screenOff: Boolean
+    /** "Let the phone sleep": batched sensor readings with the screen off. */
+    val sleepMode: Boolean
+    /** This phone has a wake-up accelerometer with a hardware buffer. */
+    val sleepSupported: Boolean
     val pocketGuard: Boolean
     val vibrate: Boolean
     val vibrationStrength: Strength
@@ -202,6 +206,7 @@ interface ChopUi {
     fun toggleGesture(on: Boolean)
     fun changeThreshold(t: Float)
     fun changeScreenOff(on: Boolean)
+    fun changeSleepMode(on: Boolean)
     fun changeOnlyLocked(on: Boolean)
     fun changeCooldown(sec: Float)
     fun changePocketGuard(on: Boolean)
@@ -1329,24 +1334,34 @@ private fun PatternTimeline(p: VibrationPattern, modifier: Modifier = Modifier) 
 
 @Composable
 internal fun BehaviourGroup(ui: ChopUi) {
+    val sleepText = when {
+        !ui.sleepSupported -> "Not available: this phone can't collect motion readings while it sleeps, so it stays awake with the screen off"
+        !ui.screenOff -> "Only matters with Work with screen off on"
+        else -> "Saves battery. With the screen off, the torch may switch up to 0.3 s after your gesture"
+    }
     val rows = listOf(
         Triple("Only when locked", "Works on the lock screen and with the screen off; paused while you use the phone", Icons.Rounded.Lock),
-        Triple("Work with screen off", "Keeps one CPU core awake so the sensor keeps reporting", Icons.Rounded.NightsStay),
+        Triple("Work with screen off", "Keeps listening while the screen is off", Icons.Rounded.NightsStay),
+        Triple("Let the phone sleep", sleepText, Icons.Rounded.BatterySaver),
         Triple("Pocket guard", "Ignore chops while the proximity sensor is covered", Icons.Rounded.VisibilityOff),
     )
     rows.forEachIndexed { i, (title, sub, icon) ->
-        val checked = when (i) { 0 -> ui.onlyLocked; 1 -> ui.screenOff; else -> ui.pocketGuard }
-        val set: (Boolean) -> Unit = when (i) {
-            0 -> ui::changeOnlyLocked; 1 -> ui::changeScreenOff; else -> ui::changePocketGuard
+        val checked = when (i) {
+            0 -> ui.onlyLocked; 1 -> ui.screenOff; 2 -> ui.sleepMode && ui.sleepSupported; else -> ui.pocketGuard
         }
+        val set: (Boolean) -> Unit = when (i) {
+            0 -> ui::changeOnlyLocked; 1 -> ui::changeScreenOff; 2 -> ui::changeSleepMode; else -> ui::changePocketGuard
+        }
+        val enabled = i != 2 || (ui.sleepSupported && ui.screenOff)
         SegmentedListItem(
             checked = checked,
             onCheckedChange = set,
+            enabled = enabled,
             shapes = ListItemDefaults.segmentedShapes(index = i, count = rows.size),
             colors = rowColors(),
             leadingContent = { LeadingIcon(icon) },
             supportingContent = { Text(sub) },
-            trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+            trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         ) { Text(title) }
     }
 }

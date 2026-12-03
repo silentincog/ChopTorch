@@ -14,4 +14,31 @@ object ListenPolicy {
         // "Locked" = screen off, or the lock screen is showing. Unlocked and in use = paused.
         return !screenOn || keyguardLocked
     }
+
+    /** How the accelerometer is read. */
+    enum class SensorMode {
+        /** Not listening. */
+        OFF,
+        /** Screen on: every reading delivered at once. The CPU is awake anyway. */
+        LIVE,
+        /**
+         * Screen off, phone may sleep: the sensor hub collects readings in its buffer and wakes
+         * the CPU a few times a second to hand them over. No wake lock.
+         */
+        BATCHED,
+        /** Screen off without batching: a partial wake lock keeps the CPU awake for the sensor. */
+        AWAKE,
+    }
+
+    /**
+     * @param listen result of [shouldListen]
+     * @param sleepAllowed the "Let the phone sleep" setting
+     * @param batchingAvailable the phone has a wake-up accelerometer with a hardware buffer
+     */
+    fun sensorMode(listen: Boolean, screenOn: Boolean, sleepAllowed: Boolean, batchingAvailable: Boolean): SensorMode = when {
+        !listen -> SensorMode.OFF
+        screenOn -> SensorMode.LIVE
+        sleepAllowed && batchingAvailable -> SensorMode.BATCHED
+        else -> SensorMode.AWAKE
+    }
 }

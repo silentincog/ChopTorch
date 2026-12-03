@@ -70,6 +70,8 @@ class MainActivity : ComponentActivity(), ChopUi {
         if (key == Prefs.STRUGGLES) strugglesToday = Prefs.struggles(this)
     }
     override var screenOff by mutableStateOf(true); private set
+    override var sleepMode by mutableStateOf(true); private set
+    override var sleepSupported by mutableStateOf(false); private set
     override var pocketGuard by mutableStateOf(true); private set
     override var vibrate by mutableStateOf(true); private set
     override var vibrationStrength by mutableStateOf(Strength.STRONG); private set
@@ -95,6 +97,8 @@ class MainActivity : ComponentActivity(), ChopUi {
         myPreset = Prefs.myPreset(this)
         myPresetNote = Prefs.myPresetNote(this)
         screenOff = Prefs.screenOff(this)
+        sleepMode = Prefs.sleepMode(this)
+        sleepSupported = SleepSensor.find(getSystemService(android.hardware.SensorManager::class.java)) != null
         onlyLocked = Prefs.onlyLocked(this)
         cooldownSec = Prefs.cooldownMs(this) / 1000f
         pocketGuard = Prefs.pocketGuard(this)
@@ -147,6 +151,7 @@ class MainActivity : ComponentActivity(), ChopUi {
         torch.start()
         ChopService.debugListener = ::addLog
         ChopService.peakListener = { peak = it }
+        ChopService.uiAttached()
         ChopService.runningListener = { running = it; if (!it) peak = 0f }
         ChopService.listeningListener = { listening = it; if (!it) peak = 0f }
         running = ChopService.running
@@ -327,6 +332,11 @@ class MainActivity : ComponentActivity(), ChopUi {
     override fun changeScreenOff(on: Boolean) {
         screenOff = on
         prefs.edit().putBoolean(Prefs.SCREEN_OFF, on).apply()
+    }
+
+    override fun changeSleepMode(on: Boolean) {
+        sleepMode = on
+        prefs.edit().putBoolean(Prefs.SLEEP_MODE, on).apply()
     }
 
     override fun changePocketGuard(on: Boolean) {

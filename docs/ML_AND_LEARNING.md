@@ -7,7 +7,7 @@ This document explains every part of Chop Torch that recognises or learns your g
 
 All numbers in [section 11](#11-a-worked-example-with-real-numbers) come from running the app's own code on synthetic (computer-generated) motion on a desktop JVM. They are not measurements from a real phone.
 
-Version: Chop Torch 4.2. Code: `app/src/main/java/dev/incog/choptorch/`.
+Version: Chop Torch 4.3. Code: `app/src/main/java/dev/incog/choptorch/`.
 
 ---
 
@@ -680,7 +680,7 @@ The hard chop matched *better* than the normal one: the RMS normalisation remove
 | `retrain()` | P² + (N + S) · P DTWs | 1.9 ms with 8 / 10 / 24 examples |
 | Model file | 20 + 3F·4 bytes per example | 18 KB in the example; at most about 460 KB (24 + 400 + 48 examples, 80 frames) |
 
-A phone CPU is several times slower than a desktop, but windows only appear when the phone moves hard enough to cross the onset level (a few per second at most), so scoring stays far below 1 % of one core. The cost that matters for battery is keeping the CPU awake for the sensor with the screen off, not the model.
+A phone CPU is several times slower than a desktop, but windows only appear when the phone moves hard enough to cross the onset level (a few per second at most), so scoring stays far below 1 % of one core. The cost that matters for battery is the sensor with the screen off, not the model. Since 4.3 the readings are batched in the sensor hub so the CPU can sleep between batches (at most 0.3 s apart); see *Battery* in the README.
 
 ---
 

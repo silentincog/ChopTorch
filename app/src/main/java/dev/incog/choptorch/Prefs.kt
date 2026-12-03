@@ -38,6 +38,7 @@ object Prefs {
     private const val MIGRATED_LOCK = "migrated_lock_default"
     const val COOLDOWN = "cooldown_ms"
     const val SHOW_LOGS = "show_logs"
+    const val SLEEP_MODE = "sleep_while_screen_off"
 
     /** Keys the screens watch to show Auto-mode progress. */
     val AUTO_KEYS = setOf(AUTO_THRESHOLD, AUTO_FORCES, AUTO_GESTURES, AUTO_EVERYDAY, AUTO_MODEL_AT)
@@ -67,6 +68,8 @@ object Prefs {
             .coerceIn(ChopDetector.MIN_COOLDOWN_MS, ChopDetector.MAX_COOLDOWN_MS)
     /** Advanced: show "View logs" on Home. Off by default. */
     fun showLogs(ctx: Context) = get(ctx).getBoolean(SHOW_LOGS, false)
+    /** Screen off: read the sensor in batches so the phone can sleep. On by default. */
+    fun sleepMode(ctx: Context) = get(ctx).getBoolean(SLEEP_MODE, true)
     fun pocketGuard(ctx: Context) = get(ctx).getBoolean(POCKET_GUARD, true)
     fun vibrate(ctx: Context) = get(ctx).getBoolean(VIBRATE, true)
     fun vibrationStrength(ctx: Context): Strength =

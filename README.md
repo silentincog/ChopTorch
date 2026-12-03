@@ -154,7 +154,18 @@ The app shows a live force meter on Home. The gesture log is hidden by default: 
 ## Battery
 
 Screen on: almost no cost, because the CPU is already awake.
-Screen off: the wake lock keeps one CPU core from deep sleep. I have not measured the drain on a Redmi 10 Prime; check Settings → Battery after one day. If it is too high, turn off **Work with screen off**.
+
+Screen off, **Let the phone sleep** (default on, since 4.3): the app reads the wake-up accelerometer in batches. The phone's sensor hub keeps sampling at 100 Hz into its hardware buffer while the CPU sleeps, and wakes the CPU at most every 0.3 s to hand the readings over ([Android sensor batching](https://source.android.com/docs/core/interaction/sensors/batching)). So with the screen off the torch can switch up to 0.3 s after your gesture. A 3 s wake lock is taken only when a gesture switches the torch, so the switch finishes before the phone sleeps again.
+
+The app needs a wake-up accelerometer with a hardware buffer for this. If the phone has none, or you turn the setting off, it keeps one CPU core awake the whole time the screen is off (the behaviour before 4.3). The gesture log says which mode is used: `screen off: sleep mode, <sensor>, buffer N readings` or `screen off: keeping the phone awake (...)`.
+
+The service's timer runs 10 times a second only while the app is open (for Live force), otherwise once a second for learning.
+
+To compare, check Settings → Battery → Battery usage → Chop Torch after a day.
+
+## The notification
+
+Android only lets an app read the motion sensor continuously in the background from a *foreground service*, and every foreground service must show a notification. "Foreground" here is Android's priority level, not the screen: the service runs in the background with the priority of something the user is aware of. The notification uses the lowest importance (no status bar icon). To hide it: Settings → Apps → Chop Torch → Notifications → turn off **Chop gesture**. On Android 13 and later the gesture keeps working and Chop Torch shows only in Quick Settings → Active apps. You lose the **Wasn't me** and **Stop** buttons; switching the torch back within 3 s still teaches the model.
 
 ## Rebuild
 
